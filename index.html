@@ -121,6 +121,15 @@
             border-radius: 9999px;
         }
     </style>
+    <!-- Import Map para Firebase SDK Modular en navegador -->
+    <script type="importmap">
+    {
+        "imports": {
+            "firebase/app": "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js",
+            "firebase/database": "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js"
+        }
+    }
+    </script>
 </head>
 <body class="bg-slate-50 text-slate-800 min-h-screen flex flex-col antialiased selection:bg-brand-100 selection:text-brand-900">
 
@@ -1280,7 +1289,21 @@
         <span id="toast-message">Acción completada</span>
     </div>
 
-    <script>
+    <script type="module">
+        import { initializeApp } from "firebase/app";
+        import { getDatabase, ref, set, onValue } from "firebase/database";
+
+        // Tu configuración oficial de Aromas de Vida
+        const firebaseConfig = {
+            apiKey: "qSstXYwbe4cYPE5SpyOBZxdJMtqeJa2rdJMljw1i",
+            authDomain: "aromas-de-vida.firebaseapp.com",
+            databaseURL: "https://aromas-de-vida-default-rtdb.firebaseio.com",
+            projectId: "aromas-de-vida"
+        };
+
+        const app = initializeApp(firebaseConfig);
+        const db = getDatabase(app);
+
         // Claves de almacenamiento local en el navegador
         const STORAGE_KEY_ORDERS = 'aromas_vida_pedidos_v4';
         const STORAGE_KEY_BUSINESS = 'aromas_vida_nombre_negocio_v4';
@@ -2124,14 +2147,15 @@
             }
         }
 
-        // Guardar estado en localStorage y autoguardar en Excel vinculado
+        // Guardar estado en Firebase Realtime Database y autoguardar en Excel vinculado
         async function saveOrdersToStorage(triggerExcelAutoSave = true) {
             try {
-                localStorage.setItem(STORAGE_KEY_ORDERS, JSON.stringify(orders));
-                localStorage.setItem(STORAGE_KEY_SUPPLIER_COSTS, JSON.stringify(supplierOrderCosts));
-                localStorage.setItem(STORAGE_KEY_OTHER_COSTS, JSON.stringify(otherCosts));
+                // Guardamos las órdenes, costos de proveedor y costos extra en sus nodos correspondientes
+                await set(ref(db, 'pedidos'), orders);
+                await set(ref(db, 'supplierCosts'), supplierOrderCosts);
+                await set(ref(db, 'otherCosts'), otherCosts);
             } catch (e) {
-                console.warn('Error al guardar en localStorage:', e);
+                console.warn('Error al guardar en Firebase:', e);
             }
 
             if (triggerExcelAutoSave && excelFileHandle) {
@@ -2166,41 +2190,43 @@
             }
         }
 
-        // Cargar pedidos desde localStorage o datos de ejemplo
-        function loadOrdersFromStorage() {
-            const raw = localStorage.getItem(STORAGE_KEY_ORDERS);
-            if (raw) {
-                try {
-                    const parsed = JSON.parse(raw);
-                    if (Array.isArray(parsed)) {
-                        orders = parsed.map(o => ({
-                            ...o,
-                            nombre: String(o.nombre || '').trim(),
-                            referencia: String(o.referencia || '').trim(),
-                            celular: String(o.celular || '').trim(),
-                            ordenProveedor: String(o.ordenProveedor || '').trim(),
-                            valor: parseCurrencyValue(o.valor),
-                            entregado: Boolean(o.entregado),
-                            pagado: Boolean(o.pagado),
-                            porOrdenar: Boolean(o.porOrdenar),
-                            seguimiento: Boolean(o.seguimiento),
-                            archivado: Boolean(o.archivado),
-                            aromasItems: normalizeAromasItems(o),
-                            fechaRegistro: o.fechaRegistro || new Date().toLocaleDateString('es-CO'),
-                            statusHistory: ensureOrderStatusHistory(o)
-                        }));
-                        return;
-                    }
-                } catch (e) {
-                    console.warn('Error leyendo pedidos guardados:', e);
-                }
-            }
-            orders = SAMPLE_ORDERS.map(o => ({
-                ...o,
-                aromasItems: normalizeAromasItems(o),
-                statusHistory: ensureOrderStatusHistory(o)
-            }));
-            localStorage.setItem(STORAGE_KEY_ORDERS, JSON.stringify(orders));
+        // Escuchar cambios en tiempo real desde Firebase Realtime Database
+        function listenToFirebaseData() {
+            // Escuchar la lista de pedidos en tiempo real
+            onValue(ref(db, 'pedidos'), (snapshot) => {
+                const val = snapshot.val();
+                const rawList = Array.isArray(val) ? val.filter(Boolean) : (val && typeof val === 'object' ? Object.values(val) : []);
+                orders = rawList.map(o => ({
+                    ...o,
+                    nombre: String(o.nombre || '').trim(),
+                    referencia: String(o.referencia || '').trim(),
+                    celular: String(o.celular || '').trim(),
+                    ordenProveedor: String(o.ordenProveedor || '').trim(),
+                    valor: parseCurrencyValue(o.valor),
+                    entregado: Boolean(o.entregado),
+                    pagado: Boolean(o.pagado),
+                    porOrdenar: Boolean(o.porOrdenar),
+                    seguimiento: Boolean(o.seguimiento),
+                    archivado: Boolean(o.archivado),
+                    aromasItems: normalizeAromasItems(o),
+                    fechaRegistro: o.fechaRegistro || new Date().toLocaleDateString('es-CO'),
+                    statusHistory: ensureOrderStatusHistory(o)
+                }));
+                renderAll(); // Vuelve a renderizar la tabla y las métricas automáticamente
+            });
+
+            // Escuchar costos de proveedores
+            onValue(ref(db, 'supplierCosts'), (snapshot) => {
+                supplierOrderCosts = snapshot.val() || {};
+                renderAll();
+            });
+
+            // Escuchar otros costos de forma activa
+            onValue(ref(db, 'otherCosts'), (snapshot) => {
+                const val = snapshot.val();
+                otherCosts = Array.isArray(val) ? val.filter(Boolean) : (val && typeof val === 'object' ? Object.values(val) : []);
+                renderAll();
+            });
         }
 
         // ==========================================
@@ -4269,7 +4295,7 @@
             loadAccountingVisibility();
             loadFilteredAccountingVisibility();
             loadProfitabilityCostsFromStorage();
-            loadOrdersFromStorage();
+            listenToFirebaseData();
             updateColumnFilterBadges();
             renderAll();
             switchMainView('consolidados');
@@ -4295,6 +4321,54 @@
                 linkedFileName = savedFileName;
                 updateExcelStorageUI('mobile_downloaded');
             }
+        });
+
+        // Exponer funciones al ámbito global (window) para eventos inline del DOM al usar type="module"
+        Object.assign(window, {
+            addAromaRow,
+            bulkArchiveSelected,
+            clearSelection,
+            closeAromasChartModal,
+            closeBusinessNameModal,
+            closeConfirmModal,
+            closeHistoryModal,
+            closeOrderModal,
+            closeProfitabilityModal,
+            closeSupplierOrderModal,
+            copyToOrderAromas,
+            cycleColumnFilter,
+            deleteOrder,
+            deleteOtherCost,
+            handleImportExcel,
+            handleOrderValueInput,
+            openAromasChartModal,
+            openBusinessNameModal,
+            openHistoryModal,
+            openOrderModal,
+            openProfitabilityModal,
+            openSupplierOrderModal,
+            reconnectSavedFileHandle,
+            removeAromaRow,
+            renderTable,
+            saveBulkSupplierOrder,
+            saveBusinessName,
+            saveOrder,
+            saveOtherCost,
+            selectExcelDestination,
+            setAromasChartScope,
+            setFilter,
+            setSupplierOrderFilter,
+            switchMainView,
+            toggleAccountingVisibility,
+            toggleAddOtherCostForm,
+            toggleFilteredAccountingVisibility,
+            toggleFollowUpMode,
+            toggleOrderStatus,
+            toggleRowSelection,
+            toggleSelectAllVisible,
+            toggleStorageBanner,
+            updateModalTotalUnits,
+            updateSupplierOrderCost
         });
     </script>
 </body>
